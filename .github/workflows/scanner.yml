@@ -1,0 +1,62 @@
+name: Market Scanner
+
+on:
+  schedule:
+    # Every 15 minutes, 24/7 (UTC). Nifty is only scanned 09:15–15:30 IST Mon–Fri;
+    # crypto is scanned every run. GitHub may start runs a few minutes late.
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "What to run"
+        type: choice
+        options: [scan, test-alert, summary, backtest]
+        default: scan
+
+permissions:
+  contents: write   # lets the bot save its memory (state/state.json) back to the repo
+
+concurrency:
+  group: market-scanner
+  cancel-in-progress: false
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install
+        run: pip install -r requirements.txt
+
+      - name: Run scanner
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          NTFY_TOPIC: ${{ secrets.NTFY_TOPIC }}
+        run: python scanner.py --mode "${{ github.event.inputs.mode || 'scan' }}"
+
+      - name: Save state
+        if: always()
+        run: |
+          git config user.name "market-scanner-bot"
+          git config user.email "market-scanner-bot@users.noreply.github.com"
+          git add state/ || true
+          if ! git diff --cached --quiet; then
+            git commit -m "Update scanner state [skip ci]"
+            git pull --rebase --autostash || true
+            git push || echo "push failed (will retry next run)"
+          fi
+
+      - name: Upload backtest results
+        if: github.event.inputs.mode == 'backtest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: backtest-results
+          path: backtest/
